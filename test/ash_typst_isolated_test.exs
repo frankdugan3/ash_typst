@@ -106,6 +106,41 @@ defmodule AshTypst.IsolatedTest do
       assert_receive {:DOWN, ^ref, :process, _pid, _reason}, 10_000
     end
 
+    test "raises when the peer exits while it boots" do
+      # `-s erlang halt` stops the peer before it reports to this node that it
+      # started.
+      with_peer_flags("-s erlang halt", fn ->
+        error = assert_raise Isolated.Error, fn -> Isolated.with_context(& &1) end
+        assert {:boot_failed, _} = error.reason
+      end)
+    end
+
+    @tag timeout: 60_000
+    @tag :tmp_dir
+    test "raises when the peer does not boot in time", %{tmp_dir: tmp_dir} do
+      # A logger handler that holds up the peer's kernel for longer than
+      # `:peer` waits for it to boot (15 seconds), as on a host too loaded to
+      # boot it in time. `-s` would not do: it runs too late to delay the boot.
+      [{module, beam}] =
+        Code.compile_string("""
+        defmodule :ash_typst_slow_boot do
+          def adding_handler(config) do
+            :timer.sleep(20_000)
+            {:ok, config}
+          end
+
+          def log(_event, _config), do: :ok
+        end
+        """)
+
+      File.write!(Path.join(tmp_dir, "#{module}.beam"), beam)
+
+      with_peer_flags("-pa #{tmp_dir} -kernel logger [{handler,slow,#{module},\#{}}]", fn ->
+        error = assert_raise Isolated.Error, fn -> Isolated.with_context(& &1) end
+        assert error.reason == :timeout
+      end)
+    end
+
     test "raises when the peer is killed" do
       assert_raise Isolated.Error, fn ->
         Isolated.with_context(fn ctx ->
@@ -115,6 +150,21 @@ defmodule AshTypst.IsolatedTest do
           Context.compile(ctx)
         end)
       end
+    end
+  end
+
+  # The peer inherits the OS environment, and `ERL_AFLAGS` adds to its command
+  # line. The environment is global to the VM; this module runs `async: false`.
+  defp with_peer_flags(flags, fun) do
+    previous = System.get_env("ERL_AFLAGS")
+    System.put_env("ERL_AFLAGS", flags)
+
+    try do
+      fun.()
+    after
+      if previous,
+        do: System.put_env("ERL_AFLAGS", previous),
+        else: System.delete_env("ERL_AFLAGS")
     end
   end
 
