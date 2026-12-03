@@ -67,8 +67,9 @@ defmodule AshTypst.Isolated do
   defmodule Error do
     @moduledoc """
     Raised when the peer node of an `AshTypst.Isolated` context fails to
-    start or exits during a call, for example when the operating system
-    kills it for running out of memory.
+    start (including when it does not boot in time) or exits during a call,
+    for example when the operating system kills it for running out of
+    memory.
     """
     defexception [:reason]
 
@@ -165,7 +166,7 @@ defmodule AshTypst.Isolated do
       }
       |> put_exec()
 
-    case :peer.start(options) do
+    case boot(options) do
       {:ok, peer, _node} ->
         watch(caller, peer)
         peer
@@ -173,6 +174,16 @@ defmodule AshTypst.Isolated do
       {:error, reason} ->
         raise Error, reason: reason
     end
+  end
+
+  # `:peer.start/1` returns an error only when the port cannot be opened. A
+  # peer that exits while it boots, or does not boot within `wait_boot` (15
+  # seconds), makes it exit instead, and that exit would take the caller
+  # down with it.
+  defp boot(options) do
+    :peer.start(options)
+  catch
+    :exit, reason -> {:error, reason}
   end
 
   # `:peer` looks for `erl` on the `PATH` by default, which a release does
